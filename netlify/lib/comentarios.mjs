@@ -55,15 +55,40 @@ export function comentariosPublicos(envios, articulo) {
   });
 }
 
-async function pedirJson(fetchFn, url, token) {
-  const respuesta = await fetchFn(url, { headers: { Authorization: "Bearer " + token } });
-  if (!respuesta.ok) {
-    throw new Error("La API de Netlify respondió " + respuesta.status + " a " + url);
-  }
-  return { datos: await respuesta.json(), link: respuesta.headers.get("Link") || "" };
+// El mensaje acaba en el log de la función: tiene que bastar para saber qué falló. fetch de Node
+// guarda la causa de un fallo de red (ENOTFOUND, ECONNRESET…) en `cause`, no en el mensaje.
+function conCausa(error) {
+  const causa = error && error.cause;
+  if (!causa) return String(error && error.message ? error.message : error);
+  return error.message + " (" + [causa.code, causa.message].filter(Boolean).join(": ") + ")";
 }
 
-/** Todos los envíos verificados del formulario `comentarios` del sitio, recorriendo las páginas. */
+async function pedirJson(fetchFn, url, token) {
+  let respuesta;
+  try {
+    respuesta = await fetchFn(url, { headers: { Authorization: "Bearer " + token } });
+  } catch (error) {
+    throw new Error("No se pudo llamar a " + url + ": " + conCausa(error));
+  }
+  if (!respuesta.ok) {
+    // El cuerpo de error de la API dice el motivo (p. ej. "Access Denied"); nunca trae el token.
+    const motivo = (await respuesta.text().catch(() => "")).slice(0, 200);
+    throw new Error("La API de Netlify respondió " + respuesta.status + " a " + url + (motivo ? ": " + motivo : ""));
+  }
+  let datos;
+  try {
+    datos = await respuesta.json();
+  } catch {
+    throw new Error("La API de Netlify no devolvió JSON en " + url);
+  }
+  return { datos, link: respuesta.headers.get("Link") || "" };
+}
+
+/**
+ * Todos los envíos verificados del formulario `comentarios` del sitio, recorriendo las páginas.
+ * Si tras MAX_PAGINAS páginas de 100 todavía quedan más, falla: una lista cortada escondería
+ * comentarios como si no existieran.
+ */
 export async function leerEnvios({ siteId, token, fetchFn = fetch }) {
   const { datos: formularios } = await pedirJson(fetchFn, `${API}/sites/${siteId}/forms`, token);
   const formulario = Array.isArray(formularios) ? formularios.find((f) => f && f.name === FORMULARIO) : null;
@@ -76,9 +101,9 @@ export async function leerEnvios({ siteId, token, fetchFn = fetch }) {
     const { datos, link } = await pedirJson(fetchFn, url, token);
     if (!Array.isArray(datos)) throw new Error("La API de Netlify no devolvió una lista en " + url);
     envios.push(...datos);
-    if (!/rel="next"/.test(link)) break;
+    if (!/rel="next"/.test(link)) return envios;
   }
-  return envios;
+  throw new Error("El formulario tiene más de " + MAX_PAGINAS + " páginas de envíos: sube MAX_PAGINAS o borra envíos viejos");
 }
 
 const SIN_CACHE = { "Cache-Control": "no-store" };
@@ -134,7 +159,7 @@ export function crearHandler({ ahora = Date.now, ttlMs = 60_000 } = {}) {
     try {
       return json(comentariosPublicos(await envios(siteId, token), articulo), 200, CON_CACHE);
     } catch (error) {
-      return noDisponible(error instanceof Error ? error.message : String(error));
+      return noDisponible(conCausa(error));
     }
   };
 }

@@ -69,3 +69,15 @@ test("leerEnvios falla con mensaje claro si no hay formulario o la API falla", a
   await assert.rejects(leerEnvios({ siteId: "S1", token: "T", fetchFn: async () => Response.json([]) }), /comentarios/);
   await assert.rejects(leerEnvios({ siteId: "S1", token: "T", fetchFn: async () => new Response("x", { status: 401 }) }), /401/);
 });
+
+test("leerEnvios falla en vez de cortar la lista si quedan páginas tras el tope", async () => {
+  let paginas = 0;
+  const fetchFn = async (url) => {
+    if (url.endsWith("/forms")) return Response.json([{ id: "F1", name: "comentarios" }]);
+    paginas++;
+    return Response.json([{ id: "p" + paginas }],
+                         { headers: { Link: '<https://api.netlify.com/api/v1/forms/F1/submissions?page=999>; rel="next"' } });
+  };
+  await assert.rejects(leerEnvios({ siteId: "S1", token: "T", fetchFn }), /más de 50 páginas de envíos/);
+  assert.equal(paginas, 50);
+});

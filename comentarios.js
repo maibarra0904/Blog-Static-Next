@@ -11,6 +11,10 @@
 (function () {
   "use strict";
 
+  // Interruptor: con false la página no monta la sección. Apaga los comentarios sin tocar el
+  // HTML de las páginas (SKILL.md §8).
+  var ACTIVOS = true;
+
   var NOMBRE_MAX = 60;
   var COMENTARIO_MAX = 1500;
   var ID = "comentarios-blog";
@@ -48,17 +52,80 @@
     return new Date(iso).toLocaleDateString("es-ES", { year: "numeric", month: "long", day: "numeric" });
   }
 
+  // Lo que envió el lector se guarda unos minutos en sessionStorage: la CDN y la función tardan
+  // hasta 3 minutos en servir la lista con su comentario, y si recarga o vuelve al artículo no
+  // debe parecerle que se perdió. Más tiempo que eso solo lo duplicaría si se borró.
+  var PENDIENTES_CLAVE = "comentarios-blog-enviados";
+  var PENDIENTES_MS = 5 * 60 * 1000;
+
+  function leerPendientes(almacen, ahora) {
+    if (!almacen) return [];
+    try {
+      var lista = JSON.parse(almacen.getItem(PENDIENTES_CLAVE) || "[]");
+      if (!Array.isArray(lista)) return [];
+      return lista.filter(function (p) { return p && typeof p.enviado === "number" && ahora - p.enviado < PENDIENTES_MS; });
+    } catch (error) {
+      // Sin sessionStorage (modo privado, bloqueado) solo se pierde que sobreviva a recargar.
+      console.warn("comentarios: no se pudo leer sessionStorage (" + error.message + ")");
+      return [];
+    }
+  }
+
+  function recordarEnviado(almacen, articulo, c, ahora) {
+    if (!almacen) return;
+    var lista = leerPendientes(almacen, ahora);
+    lista.push({ articulo: articulo, nombre: c.nombre, comentario: c.comentario, fecha: c.fecha, enviado: ahora });
+    try {
+      almacen.setItem(PENDIENTES_CLAVE, JSON.stringify(lista));
+    } catch (error) {
+      console.warn("comentarios: no se pudo guardar en sessionStorage (" + error.message + ")");
+    }
+  }
+
+  function pendientesDe(almacen, articulo, ahora) {
+    return leerPendientes(almacen, ahora)
+      .filter(function (p) { return p.articulo === articulo; })
+      .map(function (p) { return { nombre: p.nombre, comentario: p.comentario, fecha: p.fecha }; });
+  }
+
+  // Misma normalización que claveRepetido en netlify/lib/comentarios.mjs.
+  function claveComentario(c) {
+    var limpiar = function (t) { return String(t).toLowerCase().replace(/\s+/g, " ").trim(); };
+    return limpiar(c.nombre) + "\n" + limpiar(c.comentario);
+  }
+
+  function mezclarPendientes(recibidos, pendientes) {
+    var vistos = {};
+    recibidos.forEach(function (c) { vistos[claveComentario(c)] = true; });
+    return recibidos.concat(pendientes.filter(function (p) {
+      var clave = claveComentario(p);
+      if (vistos[clave]) return false;
+      vistos[clave] = true;
+      return true;
+    }));
+  }
+
   var api = {
     articuloDeRuta: articuloDeRuta,
     validarComentario: validarComentario,
     cuerpoEnvio: cuerpoEnvio,
     formatearFecha: formatearFecha,
+    recordarEnviado: recordarEnviado,
+    pendientesDe: pendientesDe,
+    mezclarPendientes: mezclarPendientes,
   };
   if (typeof module !== "undefined" && module.exports) {
     module.exports = api;
     return;
   }
-  if (typeof document === "undefined") return;
+  if (typeof document === "undefined" || !ACTIVOS) return;
+
+  var almacen = null;
+  try {
+    almacen = window.sessionStorage;
+  } catch (error) {
+    console.warn("comentarios: sessionStorage no disponible (" + error.message + ")");
+  }
 
   var ESTILOS = [
     "#comentarios-blog{margin-top:2.5rem;padding-top:1.5rem;border-top:1px solid #e2e8f0;color:#1e293b;line-height:1.6}",
@@ -122,7 +189,8 @@
                      [el("style", { texto: ESTILOS }), titulo, aviso, lista, form]);
 
     var total = 0;
-    var locales = []; // enviados antes de que llegue la lista: el repintado no debe borrarlos
+    // Enviados por este lector y aún no servidos por la CDN; el repintado no debe borrarlos.
+    var locales = pendientesDe(almacen, articulo, Date.now());
 
     function agregar(c) {
       lista.appendChild(itemComentario(c));
@@ -148,8 +216,7 @@
         if (!seccion.isConnected) return;
         lista.textContent = "";
         total = 0;
-        recibidos.forEach(agregar);
-        locales.forEach(agregar);
+        mezclarPendientes(recibidos, locales).forEach(agregar);
         if (total === 0) {
           titulo.textContent = "💬 Comentarios (0)";
           aviso.textContent = "Todavía no hay comentarios. Sé el primero en comentar.";
@@ -184,11 +251,13 @@
           if (!r.ok) throw new Error("HTTP " + r.status);
           var nuevo = { nombre: nombre.value.trim(), comentario: comentario.value.trim(), fecha: new Date().toISOString() };
           locales.push(nuevo);
+          recordarEnviado(almacen, articulo, nuevo, Date.now());
           agregar(nuevo);
           nombre.value = "";
           comentario.value = "";
           estado.className = "cb-estado cb-ok";
-          estado.textContent = "Comentario publicado.";
+          // Netlify responde 200 también a lo que su filtro marca como spam: no se promete más.
+          estado.textContent = "Comentario enviado. Los demás lectores lo verán en unos minutos.";
         })
         .catch(function (error) {
           console.error("comentarios: no se pudo enviar (" + error.message + ")");

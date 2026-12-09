@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<title>Formulario de comentarios</title>
+</head>
+<body>
+<!-- Solo para que Netlify Forms detecte el formulario "comentarios" y sus campos en cada deploy.
+     El formulario visible lo crea /comentarios.js en cada artículo y envía con fetch. -->
+<form name="comentarios" data-netlify="true" netlify-honeypot="bot-field" hidden>
+<input type="hidden" name="form-name" value="comentarios">
+<input name="articulo">
+<input name="nombre">
+<textarea name="comentario"></textarea>
+<input name="bot-field">
+</form>
+</body>
+</html>

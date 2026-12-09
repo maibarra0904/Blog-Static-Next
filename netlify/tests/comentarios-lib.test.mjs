@@ -48,26 +48,43 @@ test("ignora envíos sin data o sin campos, sin lanzar", () => {
   assert.deepEqual(comentariosPublicos([{}, { data: null }, { data: { articulo: "13-blog" } }], "13-blog"), []);
 });
 
-test("leerEnvios localiza el formulario por nombre y recorre todas las páginas", async () => {
+test("leerEnvios localiza el formulario por nombre y recorre todas las páginas de verificados y de spam", async () => {
   const pedidas = [];
+  const siguiente = (estado) => ({ headers: { Link: `<https://api.netlify.com/api/v1/forms/F1/submissions?${estado}page=2&per_page=100>; rel="next"` } });
   const fetchFn = async (url, opts) => {
     pedidas.push(url);
     assert.equal(opts.headers.Authorization, "Bearer TOKEN");
     if (url.endsWith("/sites/S1/forms")) return Response.json([{ id: "F0", name: "otro" }, { id: "F1", name: "comentarios" }]);
-    const pagina = new URL(url).searchParams.get("page");
-    if (url.includes("/forms/F1/submissions") && pagina === "1")
-      return Response.json([{ id: "a" }], { headers: { Link: '<https://api.netlify.com/api/v1/forms/F1/submissions?page=2&per_page=100>; rel="next"' } });
-    if (url.includes("/forms/F1/submissions") && pagina === "2") return Response.json([{ id: "b" }]);
+    if (!url.includes("/forms/F1/submissions")) return new Response("no", { status: 404 });
+    const params = new URL(url).searchParams;
+    const spam = params.get("state") === "spam";
+    if (params.has("state") && !spam) return new Response("estado desconocido", { status: 400 });
+    if (params.get("page") === "1") return Response.json([{ id: spam ? "s1" : "a" }], siguiente(spam ? "state=spam&" : ""));
+    if (params.get("page") === "2") return Response.json([{ id: spam ? "s2" : "b" }]);
     return new Response("no", { status: 404 });
   };
   const envios = await leerEnvios({ siteId: "S1", token: "TOKEN", fetchFn });
-  assert.deepEqual(envios.map(e => e.id), ["a", "b"]);
-  assert.equal(pedidas.length, 3);
+  assert.deepEqual(envios.map(e => e.id), ["a", "b", "s1", "s2"]);
+  assert.equal(pedidas.length, 5);
+  assert.deepEqual(pedidas.slice(1).map(u => new URL(u).searchParams.get("state")), [null, null, "spam", "spam"]);
 });
 
 test("leerEnvios falla con mensaje claro si no hay formulario o la API falla", async () => {
   await assert.rejects(leerEnvios({ siteId: "S1", token: "T", fetchFn: async () => Response.json([]) }), /comentarios/);
   await assert.rejects(leerEnvios({ siteId: "S1", token: "T", fetchFn: async () => new Response("x", { status: 401 }) }), /401/);
+});
+
+test("leerEnvios falla si falla la lista de spam aunque la de verificados responda", async () => {
+  const fetchFn = async (url) => {
+    if (url.endsWith("/forms")) return Response.json([{ id: "F1", name: "comentarios" }]);
+    if (new URL(url).searchParams.get("state") === "spam") return new Response("caído", { status: 500 });
+    return Response.json([]);
+  };
+  await assert.rejects(leerEnvios({ siteId: "S1", token: "T", fetchFn }), (error) => {
+    assert.match(error.message, /500/);
+    assert.match(error.message, /state=spam/);
+    return true;
+  });
 });
 
 test("leerEnvios falla en vez de cortar la lista si quedan páginas tras el tope", async () => {

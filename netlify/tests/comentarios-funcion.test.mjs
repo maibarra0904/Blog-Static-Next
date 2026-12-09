@@ -16,9 +16,11 @@ beforeEach(() => {
   handler = crearHandler();
 });
 afterEach(() => { globalThis.fetch = fetchOriginal; delete process.env.NETLIFY_COMENTARIOS_TOKEN; });
-const apiCon = (envios, llamadas = []) => async (url) => {
+// La lista de spam (state=spam) responde `spam`; la de verificados, `envios`.
+const apiCon = (envios, llamadas = [], spam = []) => async (url) => {
   llamadas.push(url);
-  return url.endsWith("/forms") ? Response.json([{ id: "F1", name: "comentarios" }]) : Response.json(envios);
+  if (url.endsWith("/forms")) return Response.json([{ id: "F1", name: "comentarios" }]);
+  return Response.json(new URL(url).searchParams.get("state") === "spam" ? spam : envios);
 };
 
 test("200 con la lista pública y las cabeceras de caché", async () => {
@@ -110,7 +112,30 @@ test("la caché compartida da a cada artículo solo sus comentarios", async () =
                    [{ nombre: "Ana", comentario: "Hola", fecha: "2026-12-09T10:00:00Z" }]);
   assert.deepEqual(await (await pedir("?articulo=12-blog")).json(),
                    [{ nombre: "Luis", comentario: "Buenas", fecha: "2026-12-09T11:00:00Z" }]);
-  assert.equal(llamadas.length, 2); // las dos respuestas salen de la misma lectura
+  assert.equal(llamadas.length, 3); // las dos respuestas salen de la misma lectura
+});
+
+test("muestra los comentarios que Netlify marcó como spam", async () => {
+  globalThis.fetch = apiCon(
+    [{ created_at: "2026-12-09T10:00:00Z", data: { articulo: "13-blog", nombre: "Ana", comentario: "Hola" } }],
+    [],
+    [{ created_at: "2026-12-09T09:00:00Z", data: { articulo: "13-blog", nombre: "Luis", comentario: "Muy claro, gracias" } }],
+  );
+  const r = await pedir("?articulo=13-blog");
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), [
+    { nombre: "Luis", comentario: "Muy claro, gracias", fecha: "2026-12-09T09:00:00Z" },
+    { nombre: "Ana", comentario: "Hola", fecha: "2026-12-09T10:00:00Z" },
+  ]);
+});
+
+test("502 y nunca media lista si solo falla la lista de spam", async () => {
+  const verificados = apiCon([{ created_at: "2026-12-09T10:00:00Z", data: { articulo: "13-blog", nombre: "Ana", comentario: "Hola" } }]);
+  globalThis.fetch = async (url) =>
+    new URL(url).searchParams.get("state") === "spam" ? new Response("caído", { status: 500 }) : verificados(url);
+  const r = await pedir("?articulo=13-blog");
+  assert.equal(r.status, 502);
+  assert.deepEqual(await r.json(), NO_DISPONIBLE);
 });
 
 test("artículos distintos dentro de 60 s leen la API una sola vez", async () => {
@@ -121,13 +146,13 @@ test("artículos distintos dentro de 60 s leen la API una sola vez", async () =>
   for (const articulo of ["13-blog", "00-blog", "999999-blog"]) {
     assert.equal((await pedir("?articulo=" + articulo)).status, 200);
   }
-  assert.equal(llamadas.length, 2); // formularios + una página de envíos
+  assert.equal(llamadas.length, 3); // formularios + una página de verificados + una de spam
   ahora += 59_999;
   await pedir("?articulo=12-blog");
-  assert.equal(llamadas.length, 2);
+  assert.equal(llamadas.length, 3);
   ahora += 2;
   await pedir("?articulo=12-blog");
-  assert.equal(llamadas.length, 4); // pasado el minuto vuelve a leer
+  assert.equal(llamadas.length, 6); // pasado el minuto vuelve a leer
 });
 
 test("un fallo de la API no se guarda: la siguiente petición vuelve a intentarlo", async () => {

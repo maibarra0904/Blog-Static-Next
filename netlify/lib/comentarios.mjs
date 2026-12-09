@@ -85,9 +85,11 @@ async function pedirJson(fetchFn, url, token) {
 }
 
 /**
- * Todos los envíos verificados del formulario `comentarios` del sitio, recorriendo las páginas.
- * Si tras MAX_PAGINAS páginas de 100 todavía quedan más, falla: una lista cortada escondería
- * comentarios como si no existieran.
+ * Todos los envíos del formulario `comentarios` del sitio: los verificados y los que el filtro de
+ * Netlify marcó como spam, que también se muestran porque ese filtro no se puede apagar y oculta
+ * comentarios normales (decisión de Mario). Si falla cualquiera de las dos listas, o tras
+ * MAX_PAGINAS páginas de 100 todavía quedan más, falla: una lista cortada escondería comentarios
+ * como si no existieran.
  */
 export async function leerEnvios({ siteId, token, fetchFn = fetch }) {
   const { datos: formularios } = await pedirJson(fetchFn, `${API}/sites/${siteId}/forms`, token);
@@ -95,9 +97,16 @@ export async function leerEnvios({ siteId, token, fetchFn = fetch }) {
   if (!formulario) {
     throw new Error(`El sitio no tiene el formulario "${FORMULARIO}": ¿está activada la detección de formularios?`);
   }
+  const base = `${API}/forms/${formulario.id}/submissions?`;
+  const verificados = await leerLista(fetchFn, base, token);
+  const spam = await leerLista(fetchFn, base + "state=spam&", token);
+  return [...verificados, ...spam];
+}
+
+async function leerLista(fetchFn, base, token) {
   const envios = [];
   for (let pagina = 1; pagina <= MAX_PAGINAS; pagina++) {
-    const url = `${API}/forms/${formulario.id}/submissions?per_page=100&page=${pagina}`;
+    const url = `${base}per_page=100&page=${pagina}`;
     const { datos, link } = await pedirJson(fetchFn, url, token);
     if (!Array.isArray(datos)) throw new Error("La API de Netlify no devolvió una lista en " + url);
     envios.push(...datos);

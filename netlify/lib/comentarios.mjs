@@ -1,5 +1,5 @@
 // Lógica de los comentarios del blog: qué envíos de Netlify Forms se muestran y cómo se leen.
-// La usa netlify/functions/comentarios.mjs. Sin dependencias: fetch nativo de Node.
+// La usa netlify/functions/comentarios.mjs (crearHandler). Sin dependencias: fetch nativo de Node.
 
 export const NOMBRE_MAX = 60;
 export const COMENTARIO_MAX = 1500;
@@ -79,4 +79,62 @@ export async function leerEnvios({ siteId, token, fetchFn = fetch }) {
     if (!/rel="next"/.test(link)) break;
   }
   return envios;
+}
+
+const SIN_CACHE = { "Cache-Control": "no-store" };
+const CON_CACHE = {
+  "Cache-Control": "public, max-age=0, must-revalidate",
+  "Netlify-CDN-Cache-Control": "public, durable, s-maxage=60, stale-while-revalidate=60",
+  "Netlify-Vary": "query=articulo",
+};
+
+function json(cuerpo, status, cabeceras) {
+  return Response.json(cuerpo, {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...cabeceras },
+  });
+}
+
+// Un error nunca se presenta como una lista vacía: el lector debe ver que algo falló.
+function noDisponible(detalle) {
+  console.error("comentarios: " + detalle);
+  return json({ error: "Comentarios no disponibles" }, 502, SIN_CACHE);
+}
+
+/**
+ * Handler de GET /.netlify/functions/comentarios?articulo=NN-blog.
+ *
+ * La CDN guarda cada artículo 60 s, pero cualquier `NN-blog` inventado es otra entrada de
+ * caché. Para que eso no multiplique las llamadas a la API de Netlify, cada instancia guarda
+ * en memoria la lista de envíos durante `ttlMs` y la reutiliza para todos los artículos.
+ * Los fallos no se guardan: la siguiente petición vuelve a intentarlo.
+ */
+export function crearHandler({ ahora = Date.now, ttlMs = 60_000 } = {}) {
+  let guardado = null; // { siteId, hasta, envios }
+
+  async function envios(siteId, token) {
+    if (guardado && guardado.siteId === siteId && ahora() < guardado.hasta) return guardado.envios;
+    const leidos = await leerEnvios({ siteId, token });
+    guardado = { siteId, hasta: ahora() + ttlMs, envios: leidos };
+    return leidos;
+  }
+
+  return async function handler(req, context) {
+    if (req.method !== "GET") {
+      return json({ error: "Método no permitido" }, 405, { ...SIN_CACHE, Allow: "GET" });
+    }
+    const articulo = new URL(req.url).searchParams.get("articulo") || "";
+    if (!ARTICULO_RE.test(articulo)) {
+      return json({ error: "Artículo no válido" }, 400, SIN_CACHE);
+    }
+    const token = process.env.NETLIFY_COMENTARIOS_TOKEN;
+    if (!token) return noDisponible("falta la variable de entorno NETLIFY_COMENTARIOS_TOKEN");
+    const siteId = context && context.site && context.site.id;
+    if (!siteId) return noDisponible("el contexto de la función no trae site.id");
+    try {
+      return json(comentariosPublicos(await envios(siteId, token), articulo), 200, CON_CACHE);
+    } catch (error) {
+      return noDisponible(error instanceof Error ? error.message : String(error));
+    }
+  };
 }
